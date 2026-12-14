@@ -80,7 +80,7 @@ jobs:
           # `sdkmanager tools` no longer exists in cmdline-tools 16, so the
           # android-actions/setup-android action cannot be used here.
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-37.1" "build-tools;36.0.0"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6
@@ -90,7 +90,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. Add the release signing secrets first (see docs/RELEASE_PIPELINE.md)."
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. Add the release signing secrets first (see README.md)."
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/splitify-release.jks"
