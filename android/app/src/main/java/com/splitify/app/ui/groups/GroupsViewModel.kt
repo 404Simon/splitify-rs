@@ -1,151 +1,161 @@
 package com.splitify.app.ui.groups
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import com.splitify.app.data.auth.AuthRepository
+import com.splitify.app.data.auth.SessionManager
 import com.splitify.app.data.dto.GroupSummaryDto
 import com.splitify.app.data.groups.GroupRepository
 import com.splitify.app.data.invites.InviteRepository
 import com.splitify.app.data.network.userMessage
+import com.splitify.app.ui.common.stateInUi
+import com.splitify.app.ui.format.initialOf
+import com.splitify.app.ui.format.relativeDate
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class GroupsUiState(
-    val groups: List<GroupSummaryDto> = emptyList(),
-    val isLoading: Boolean = true,
-    val isCreating: Boolean = false,
-    val createError: String? = null,
-    val showCreateDialog: Boolean = false,
-    val isLoggingOut: Boolean = false,
-    val showAcceptDialog: Boolean = false,
-    val isAccepting: Boolean = false,
-    val acceptError: String? = null,
-    val acceptedGroupId: Long? = null,
+@Immutable
+data class GroupRowUi(
+    val id: Long,
+    val name: String,
+    val initial: String,
+    val meta: String,
+    val isAdmin: Boolean,
 )
 
-/**
- * Reads the cached group list from [GroupRepository] and never blocks on the
- * network. Sync state is surfaced globally by the SyncBanner, so this screen
- * only owns local validation errors and dialog state.
- */
+@Immutable
+data class GroupsUiState(
+    val isLoading: Boolean = true,
+    val groups: List<GroupRowUi> = emptyList(),
+)
+
+@Immutable
+data class AccountUi(val id: Long, val username: String)
+
+/** Saving/error state for the two sheets; kept apart from the list flow. */
+@Immutable
+data class GroupsOpState(
+    val creating: Boolean = false,
+    val createError: String? = null,
+    val joining: Boolean = false,
+    val joinError: String? = null,
+)
+
+sealed interface GroupsEvent {
+    data object Created : GroupsEvent
+
+    data class Joined(val groupId: Long) : GroupsEvent
+}
+
 class GroupsViewModel(
     private val groupRepository: GroupRepository,
-    private val authRepository: AuthRepository,
     private val inviteRepository: InviteRepository,
+    private val authRepository: AuthRepository,
+    session: SessionManager,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(GroupsUiState())
-    val uiState: StateFlow<GroupsUiState> = _uiState.asStateFlow()
+    val uiState: StateFlow<GroupsUiState> =
+        combine(groupRepository.observeGroups(), groupRepository.isLoaded) { groups, loaded ->
+            GroupsUiState(
+                // The groups cache is decoded before the (much larger) group snapshots,
+                // so show the list as soon as it is there instead of waiting for all.
+                isLoading = !loaded && groups.isEmpty(),
+                groups = groups
+                    .sortedWith(
+                        compareByDescending<GroupSummaryDto> { it.updatedAt }
+                            .thenBy { it.name.lowercase() },
+                    )
+                    .map { it.toRow() },
+            )
+        }.stateInUi(viewModelScope, GroupsUiState())
+
+    val account: StateFlow<AccountUi?> =
+        session.user
+            .map { user -> user?.let { AccountUi(it.id, it.username) } }
+            .stateInUi(viewModelScope, session.user.value?.let { AccountUi(it.id, it.username) })
+
+    private val _ops = MutableStateFlow(GroupsOpState())
+    val ops: StateFlow<GroupsOpState> = _ops.asStateFlow()
+
+    private val _events = Channel<GroupsEvent>(Channel.BUFFERED)
+    val events: Flow<GroupsEvent> = _events.receiveAsFlow()
 
     init {
-        viewModelScope.launch {
-            kotlinx.coroutines.flow.combine(
-                groupRepository.observeGroups(),
-                groupRepository.isLoaded,
-            ) { groups, loaded ->
-                groups to loaded
-            }.collect { (groups, loaded) ->
-                _uiState.update {
-                    it.copy(groups = groups, isLoading = !loaded)
-                }
-            }
-        }
-        load()
-    }
-
-    /** Requests a background refresh; cached data stays visible throughout. */
-    fun load() {
         groupRepository.refresh()
     }
 
-    fun setCreateDialogVisible(visible: Boolean) {
-        _uiState.update { it.copy(showCreateDialog = visible, createError = null) }
-    }
+    fun clearCreateError() = _ops.update { it.copy(createError = null) }
+
+    fun clearJoinError() = _ops.update { it.copy(joinError = null) }
 
     fun createGroup(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(createError = "Enter a group name.") }
+            _ops.update { it.copy(createError = "Enter a group name.") }
             return
         }
-        if (_uiState.value.isCreating) return
-        _uiState.update { it.copy(isCreating = true, createError = null) }
+        if (_ops.value.creating) return
+        _ops.update { it.copy(creating = true, createError = null) }
         viewModelScope.launch {
             groupRepository.createGroup(trimmed)
                 .onSuccess {
-                    // The observed flow adds the new group; no reload needed.
-                    _uiState.update {
-                        it.copy(isCreating = false, showCreateDialog = false, createError = null)
-                    }
+                    _ops.update { it.copy(creating = false) }
+                    _events.send(GroupsEvent.Created)
                 }
-                .onFailure {
-                    _uiState.update {
-                        it.copy(isCreating = false, createError = "Could not create the group.")
-                    }
+                .onFailure { error ->
+                    _ops.update { it.copy(creating = false, createError = error.userMessage()) }
                 }
         }
     }
 
-    fun setAcceptDialogVisible(visible: Boolean) {
-        if (_uiState.value.isAccepting) return
-        _uiState.update { it.copy(showAcceptDialog = visible, acceptError = null) }
-    }
-
-    fun acceptInvite(input: String) {
-        if (_uiState.value.isAccepting) return
+    fun joinGroup(input: String) {
+        if (_ops.value.joining) return
         val uuid = inviteRepository.extractInviteUuid(input)
         if (uuid == null) {
-            _uiState.update { it.copy(acceptError = "Enter a valid invite link or code.") }
+            _ops.update { it.copy(joinError = "Enter a valid invite link or code.") }
             return
         }
-        _uiState.update { it.copy(isAccepting = true, acceptError = null) }
+        _ops.update { it.copy(joining = true, joinError = null) }
         viewModelScope.launch {
             inviteRepository.acceptInvite(uuid)
                 .onSuccess { groupId ->
-                    _uiState.update {
-                        it.copy(
-                            isAccepting = false,
-                            showAcceptDialog = false,
-                            acceptError = null,
-                            acceptedGroupId = groupId,
-                        )
-                    }
+                    _ops.update { it.copy(joining = false) }
                     groupRepository.refresh()
+                    _events.send(GroupsEvent.Joined(groupId))
                 }
                 .onFailure { error ->
-                    _uiState.update {
-                        it.copy(isAccepting = false, acceptError = error.userMessage())
-                    }
+                    _ops.update { it.copy(joining = false, joinError = error.userMessage()) }
                 }
         }
     }
 
-    fun consumeAcceptedGroup() {
-        _uiState.update { it.copy(acceptedGroupId = null) }
+    fun signOut() {
+        viewModelScope.launch { authRepository.logout() }
     }
+}
 
-    fun logout() {
-        if (_uiState.value.isLoggingOut) return
-        _uiState.update { it.copy(isLoggingOut = true) }
-        viewModelScope.launch {
-            authRepository.logout()
-            _uiState.update { it.copy(isLoggingOut = false) }
-        }
+private fun GroupSummaryDto.toRow(): GroupRowUi {
+    val members = if (memberCount == 1L) "1 member" else "$memberCount members"
+    val activity = when (val updated = relativeDate(updatedAt)) {
+        null -> null
+        "Today" -> "active today"
+        "Yesterday" -> "active yesterday"
+        else -> "active $updated"
     }
-
-    companion object {
-        fun factory(
-            groupRepository: GroupRepository,
-            authRepository: AuthRepository,
-            inviteRepository: InviteRepository,
-        ): ViewModelProvider.Factory = viewModelFactory {
-            initializer { GroupsViewModel(groupRepository, authRepository, inviteRepository) }
-        }
-    }
+    return GroupRowUi(
+        id = id,
+        name = name,
+        initial = initialOf(name),
+        meta = listOfNotNull(members, activity).joinToString(" · "),
+        isAdmin = isAdmin,
+    )
 }

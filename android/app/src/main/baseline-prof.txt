@@ -1,0 +1,5 @@
+# Baseline profile: AOT-compile all of Splitify's own code at install time so
+# screens are fast from the very first open (no interpreter/JIT warm-up).
+# Libraries (Compose, Room, Ktor, ...) ship their own profiles.
+HSPLcom/splitify/app/**->**(**)**
+Lcom/splitify/app/**;

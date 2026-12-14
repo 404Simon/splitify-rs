@@ -1,98 +1,87 @@
 package com.splitify.app.ui.auth
 
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.splitify.app.ui.components.ErrorBanner
+import com.splitify.app.ui.components.AppTextField
+import com.splitify.app.ui.components.FormError
+import com.splitify.app.ui.components.PrimaryButton
 
 @Composable
-fun LoginScreen(
-    viewModel: AuthViewModel,
-    onNavigateToRegister: () -> Unit,
-) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+fun LoginScreen(viewModel: AuthViewModel, onNavigateToRegister: () -> Unit) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val focusManager = LocalFocusManager.current
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { viewModel.clearError() }
 
-    val canSubmit = username.isNotBlank() && password.isNotBlank() && !uiState.isSubmitting
-    val submit = { if (canSubmit) viewModel.login(username, password) }
+    val busy = state.isSubmitting
+    val canSubmit = username.isNotBlank() && password.isNotBlank() && state.serverUrl.isNotBlank()
+    val submit = {
+        if (canSubmit && !busy) {
+            focusManager.clearFocus()
+            viewModel.login(username, password)
+        }
+    }
+    val next = { focusManager.moveFocus(FocusDirection.Down); Unit }
 
-    AuthScaffold(
+    AuthLayout(
         title = "Welcome back",
-        subtitle = "Sign in to split expenses with your people — no spreadsheet required.",
+        subtitle = "Sign in to see your groups and balances.",
+        footerPrompt = "New here?",
+        footerAction = "Create an account",
+        onFooterAction = onNavigateToRegister,
+        footerEnabled = !busy,
     ) {
-        AuthTextField(
-            value = uiState.serverUrl,
+        AppTextField(
+            value = state.serverUrl,
             onValueChange = viewModel::setServerUrl,
-            label = "Server URL",
-            icon = Icons.Default.Settings,
-            enabled = !uiState.isSubmitting,
-            supportingText = "e.g. https://splitify.example.com",
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Next,
-            ),
+            label = "Server",
+            placeholder = "https://splitify.example.com",
+            leadingIcon = Icons.Outlined.Dns,
+            keyboardType = KeyboardType.Uri,
+            onImeAction = next,
+            enabled = !busy,
         )
-
-        AuthTextField(
+        AppTextField(
             value = username,
             onValueChange = { username = it },
             label = "Username",
-            icon = Icons.Default.Person,
-            enabled = !uiState.isSubmitting,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            leadingIcon = Icons.Outlined.Person,
+            capitalization = KeyboardCapitalization.None,
+            onImeAction = next,
+            enabled = !busy,
         )
-
-        AuthTextField(
+        AppTextField(
             value = password,
             onValueChange = { password = it },
             label = "Password",
-            icon = Icons.Default.Lock,
-            enabled = !uiState.isSubmitting,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
+            leadingIcon = Icons.Outlined.Lock,
+            isPassword = true,
+            imeAction = ImeAction.Done,
+            onImeAction = submit,
+            enabled = !busy,
         )
-
-        uiState.error?.let { message ->
-            ErrorBanner(message = message)
-        }
-
-        Spacer(Modifier.height(2.dp))
-
-        AuthPrimaryButton(
+        FormError(state.error)
+        PrimaryButton(
             text = "Sign in",
-            isLoading = uiState.isSubmitting,
-            enabled = canSubmit,
             onClick = submit,
-        )
-
-        AuthFooterLink(
-            text = "New here? Create an account",
-            enabled = !uiState.isSubmitting,
-            onClick = onNavigateToRegister,
+            enabled = canSubmit,
+            loading = busy,
         )
     }
 }
